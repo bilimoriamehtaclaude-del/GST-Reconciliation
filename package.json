@@ -1,0 +1,15 @@
+{
+  "name": "gst-recon-v2",
+  "version": "3.0.0",
+  "description": "GST ITC Reconciliation Tool v3 — SQLite, portable, live-edit grids",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": { "node": ">=10.0.0" },
+  "dependencies": {
+    "express":    "^4.18.2",
+    "formidable": "^1.2.6",
+    "nedb":       "^1.8.0"
+  }
+}

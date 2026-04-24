@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GST ITC Reconciliation v2</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- xlsx-js-style: SheetJS CE fork with full cell-styling support -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+    <link rel="stylesheet" href="index.css">
+</head>
+<body>
+
+    <!-- Toast Container -->
+    <div id="toast-container"></div>
+
+    <!-- Modal -->
+    <div id="modal-overlay" class="modal-overlay hidden">
+        <div id="modal-content" class="modal-content"></div>
+    </div>
+
+    <div class="app-shell">
+
+        <!-- Sidebar -->
+        <aside id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <div class="logo">
+                    <div class="logo-icon">
+                        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                            <rect x="2" y="2" width="24" height="24" rx="6" fill="url(#lg1)" opacity="0.15"/>
+                            <rect x="2" y="2" width="24" height="24" rx="6" stroke="url(#lg1)" stroke-width="2"/>
+                            <path d="M8 14h12M14 8v12" stroke="url(#lg1)" stroke-width="2" stroke-linecap="round"/>
+                            <defs>
+                                <linearGradient id="lg1" x1="2" y1="2" x2="26" y2="26">
+                                    <stop stop-color="#3b82f6"/>
+                                    <stop offset="1" stop-color="#8b5cf6"/>
+                                </linearGradient>
+                            </defs>
+                        </svg>
+                    </div>
+                    <div class="logo-text">
+                        <span class="logo-title">GST Recon</span>
+                        <span class="logo-subtitle">ITC Reconciliation v2</span>
+                    </div>
+                </div>
+                <button id="sidebar-toggle" class="sidebar-toggle" title="Toggle sidebar">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                        <path d="M2 4h14M2 9h14M2 14h14"/>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Company selector -->
+            <div class="sidebar-company">
+                <label class="company-label">Active Company</label>
+                <select id="company-selector" class="company-select">
+                    <option value="">— Select Company —</option>
+                </select>
+            </div>
+
+            <nav class="sidebar-nav">
+
+                <a href="#companies" class="nav-item active" data-page="companies">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="2" y="5" width="14" height="11" rx="2"/>
+                        <path d="M6 5V4a3 3 0 016 0v1"/>
+                    </svg>
+                    <span>Companies</span>
+                </a>
+
+                <div class="nav-section-label">Reconciliation</div>
+                <a href="#reconcile" class="nav-item" data-page="reconcile">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="7.5" cy="7.5" r="5.5"/>
+                        <path d="M13 13l3.5 3.5"/>
+                    </svg>
+                    <span>Reconciliation</span>
+                </a>
+                <a href="#pending-credit" class="nav-item" data-page="pending-credit" id="nav-pending-credit">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M9 2a7 7 0 100 14A7 7 0 009 2zM9 6v4l2.5 2.5"/>
+                    </svg>
+                    <span>Pending Credit</span>
+                </a>
+                <a href="#recon-history" class="nav-item" data-page="recon-history">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="9" cy="9" r="7"/><path d="M9 5v4l3 3"/>
+                    </svg>
+                    <span>History</span>
+                </a>
+
+                <div class="nav-section-label">Data</div>
+                <a href="#data-backup" class="nav-item" data-page="data-backup">
+                    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M3 13v2a1 1 0 001 1h10a1 1 0 001-1v-2M9 2v10M6 9l3 3 3-3"/>
+                    </svg>
+                    <span>Backup &amp; Restore</span>
+                </a>
+
+            </nav>
+
+            <div class="sidebar-footer">
+                <span>Offline-First &bull; All data in browser</span>
+            </div>
+        </aside>
+
+        <!-- Main -->
+        <main class="main-content">
+            <header class="topbar">
+                <div class="topbar-left">
+                    <h1 id="page-title" class="page-title">Reconciliation</h1>
+                </div>
+                <div class="topbar-right">
+                    <span id="topbar-period-badge" class="topbar-period-badge hidden"></span>
+                    <button id="btn-export" class="btn btn-accent btn-sm hidden" title="Export to Excel">
+                        <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.5">
+                            <path d="M2 10v2a1 1 0 001 1h9a1 1 0 001-1v-2M7.5 2v8M5 7l2.5 2.5L10 7"/>
+                        </svg>
+                        Export Excel
+                    </button>
+                </div>
+            </header>
+
+            <div id="page-content" class="page-content"></div>
+        </main>
+    </div>
+
+    <!-- Scripts — order matters -->
+    <script src="src/db.js"></script>
+    <script src="src/utils/formatters.js"></script>
+    <script src="src/utils/gst-parser.js"></script>
+    <script src="src/utils/excel.js"></script>
+    <script src="src/api.js"></script>
+    <script src="src/reconciliation.js"></script>
+    <script src="src/reconciliation-import.js"></script>
+    <script src="src/components/source-docs.js"></script>
+    <script src="src/components/live-grid.js"></script>
+    <script src="src/pages/setup.js"></script>
+    <script src="src/pages/companies.js"></script>
+    <script src="src/pages/upload-2b.js"></script>
+    <script src="src/pages/upload-pr.js"></script>
+    <script src="src/pages/upload-3b.js"></script>
+    <script src="src/pages/reconcile.js"></script>
+    <script src="src/pages/pending-credit.js"></script>
+    <script src="src/pages/recon-history.js"></script>
+    <script src="src/pages/data-backup.js"></script>
+    <script src="src/app.js"></script>
+</body>
+</html>
