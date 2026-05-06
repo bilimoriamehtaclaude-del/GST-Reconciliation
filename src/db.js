@@ -73,8 +73,13 @@ const GSTDb = (() => {
                 cess:          parseFloat(r.cess) || 0,
                 sourceSheet:   r.sourceSheet || r.invoiceType || '',
             }));
-            const res = await post(dataUrl(companyId, period, 'gstr2b') + '/bulk', enriched);
-            return res.inserted || 0;
+            const CHUNK = 500;
+            let total = 0;
+            for (let i = 0; i < enriched.length; i += CHUNK) {
+                const res = await post(dataUrl(companyId, period, 'gstr2b') + '/bulk', enriched.slice(i, i + CHUNK));
+                total += res.inserted || 0;
+            }
+            return total;
         },
         async getByCompany(companyId) {
             try { return await get_(allUrl(companyId, 'gstr2b')); }

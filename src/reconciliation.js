@@ -67,13 +67,10 @@ const ReconciliationEngine = (() => {
             const statusFlags = getStatusFlags(invoices);
             const statusList  = buildStatusList(statusFlags, diff_cgst, diff_sgst, diff_igst);
 
-            // If GSTIN-level net diff is within tolerance, promote all per-invoice
-            // 'mismatch' statuses to 'matched' so summary counts and exports are consistent.
-            if (statusList.length === 1 && statusList[0] === 'matched') {
-                for (const inv of invoices) {
-                    if (inv.status === 'mismatch') inv.status = 'matched';
-                }
-            }
+            // Invoice-level variance: GSTIN is 'matched' at net level but individual invoices
+            // are unmatched (not_in_books / not_in_2b / mismatch that cancel each other out).
+            const invoiceLevelVariance = statusList.length === 1 && statusList[0] === 'matched'
+                && (statusFlags.hasNotInBooks || statusFlags.hasNotIn2B || statusFlags.hasMismatch);
 
             gstinSummary.push({
                 gstin,
@@ -87,8 +84,9 @@ const ReconciliationEngine = (() => {
                 invoiceCount2B: b2bInvs.length,
                 invoiceCountBooks: prInvs.length,
                 statusFlags,
-                statusList,   // e.g. ['mismatch', 'not_in_books']
-                invoices,     // invoice-level detail
+                statusList,          // e.g. ['mismatch', 'not_in_books']
+                invoiceLevelVariance, // true when net matched but invoice-level diffs exist
+                invoices,            // invoice-level detail
             });
         }
 
@@ -119,6 +117,9 @@ const ReconciliationEngine = (() => {
                 const candidates = booksOrphanMap.get(key) || [];
                 for (const ob of candidates) {
                     if (usedBooksOrphans.has(ob)) continue;
+                    // GSTINs must differ — same GSTIN means it was already a candidate
+                    // in Pass 1; cross-flagging it here would be a false positive.
+                    if (ob.gstin === o2.gstin) continue;
                     if (!isValueMatch(
                         { cgst: o2.inv.b2b_cgst || 0, sgst: o2.inv.b2b_sgst || 0, igst: o2.inv.b2b_igst || 0 },
                         { cgst: ob.inv.books_cgst || 0, sgst: ob.inv.books_sgst || 0, igst: ob.inv.books_igst || 0 }
@@ -132,68 +133,47 @@ const ReconciliationEngine = (() => {
                 }
             }
 
-            // Pass 3b: GSTIN-similarity sweep — catches cases where invoice numbers or
-            // amounts don't match cleanly but both GSTINs belong to the same legal entity.
-            //
-            // GSTIN anatomy (15 chars):
-            //   [0-1]  State code   (2 digits) ← must match — different state = different registration
-            //   [2-11] PAN          (10 chars) ← must match — same legal entity
-            //   [12]   Entity number            ← error-prone (typo target)
-            //   [13]   'Z'                      ← error-prone
-            //   [14]   Check digit              ← error-prone
-            //
-            // Match key = first 12 chars (state + PAN).  If the last 3 chars differ,
-            // it is a typo in entity/check digit for the same party in the same state.
-            // Different state codes = genuinely different registrations — not flagged.
+            // Pass 3b: PAN-based cross-GSTIN match — same as Pass 3a but relaxes the
+            // GSTIN requirement to first-12-chars (state + PAN).  Catches the common
+            // typo where the last 3 chars of a GSTIN differ between 2B and Books.
+            // We still require exact normalised invoice number AND amounts within
+            // tolerance — we never bulk-flag an entire GSTIN bucket.
             function gstinPan(g) {
                 return g.length >= 12 ? g.slice(0, 12) : g;
             }
 
-            var orphan2BByGstin    = {};
-            var orphanBooksByGstin = {};
-            for (var oi = 0; oi < orphan2B.length; oi++) {
-                var o2 = orphan2B[oi];
-                if (o2.inv.status !== 'not_in_books') continue;
-                if (!orphan2BByGstin[o2.gstin]) orphan2BByGstin[o2.gstin] = [];
-                orphan2BByGstin[o2.gstin].push(o2);
-            }
+            // Build invoice-number → [{ob}] map from remaining Books orphans
+            var booksOrphanByInv = {};
             for (var oi = 0; oi < orphanBooks.length; oi++) {
                 var ob = orphanBooks[oi];
                 if (ob.inv.status !== 'not_in_2b') continue;
-                if (!orphanBooksByGstin[ob.gstin]) orphanBooksByGstin[ob.gstin] = [];
-                orphanBooksByGstin[ob.gstin].push(ob);
+                var invKey = Fmt.normalizeInvoiceNo(ob.inv.invoiceNo);
+                if (!booksOrphanByInv[invKey]) booksOrphanByInv[invKey] = [];
+                booksOrphanByInv[invKey].push(ob);
             }
 
-            // Build PAN → Books GSTINs lookup
-            var booksPanMap = {};
-            var booksGstins = Object.keys(orphanBooksByGstin);
-            for (var bki = 0; bki < booksGstins.length; bki++) {
-                var gb = booksGstins[bki];
-                var pan = gstinPan(gb);
-                if (!booksPanMap[pan]) booksPanMap[pan] = [];
-                booksPanMap[pan].push(gb);
-            }
-
-            var b2bGstins = Object.keys(orphan2BByGstin);
-            for (var bi = 0; bi < b2bGstins.length; bi++) {
-                var g2  = b2bGstins[bi];
-                var pan = gstinPan(g2);
-                var matches = booksPanMap[pan] || [];
-                for (var mi = 0; mi < matches.length; mi++) {
-                    var gb = matches[mi];
-                    if (gb === g2) continue;
-                    if (!orphanBooksByGstin[gb]) continue; // already consumed
-                    var items2B = orphan2BByGstin[g2];
-                    var itemsB  = orphanBooksByGstin[gb];
-                    for (var ii = 0; ii < items2B.length; ii++) {
-                        items2B[ii].inv.status       = 'gstin_mismatch';
-                        items2B[ii].inv.matchedGstin = gb;
-                    }
-                    for (var ii = 0; ii < itemsB.length; ii++) {
-                        itemsB[ii].inv.status       = 'gstin_mismatch';
-                        itemsB[ii].inv.matchedGstin = g2;
-                    }
-                    delete orphanBooksByGstin[gb];
+            for (var oi = 0; oi < orphan2B.length; oi++) {
+                var o2 = orphan2B[oi];
+                if (o2.inv.status !== 'not_in_books') continue;
+                var invKey = Fmt.normalizeInvoiceNo(o2.inv.invoiceNo);
+                var candidates = booksOrphanByInv[invKey] || [];
+                var pan2 = gstinPan(o2.gstin);
+                for (var ci = 0; ci < candidates.length; ci++) {
+                    var ob = candidates[ci];
+                    if (ob.inv.status !== 'not_in_2b') continue;
+                    // GSTINs must differ (same GSTIN is already handled in Pass 3a)
+                    if (ob.gstin === o2.gstin) continue;
+                    // Must share state + PAN (first 12 chars)
+                    if (gstinPan(ob.gstin) !== pan2) continue;
+                    // Amounts must match within tolerance
+                    if (!isValueMatch(
+                        { cgst: o2.inv.b2b_cgst || 0, sgst: o2.inv.b2b_sgst || 0, igst: o2.inv.b2b_igst || 0 },
+                        { cgst: ob.inv.books_cgst || 0, sgst: ob.inv.books_sgst || 0, igst: ob.inv.books_igst || 0 }
+                    )) continue;
+                    o2.inv.status       = 'gstin_mismatch';
+                    ob.inv.status       = 'gstin_mismatch';
+                    o2.inv.matchedGstin = ob.gstin;
+                    ob.inv.matchedGstin = o2.gstin;
                     break;
                 }
             }
@@ -211,12 +191,14 @@ const ReconciliationEngine = (() => {
         return { summary, gstinSummary, gstr3bComparison };
     }
 
-    /** Group records by GSTIN into a Map (normalizes GSTIN to remove hidden whitespace) */
+    /** Group records by GSTIN into a Map (normalizes GSTIN to remove hidden whitespace).
+     *  Records with no GSTIN are bucketed under '(No GSTIN)' so they are visible
+     *  in the per-GSTIN view and their amounts contribute to the Books total shown there,
+     *  keeping it consistent with the overall summary total. */
     function groupByGstin(records) {
         const map = new Map();
         for (const r of records) {
-            const g = Fmt.normalizeGstin(r.supplierGstin);
-            if (!g) continue;
+            const g = Fmt.normalizeGstin(r.supplierGstin) || '(No GSTIN)';
             if (!map.has(g)) map.set(g, []);
             map.get(g).push(r);
         }
@@ -247,17 +229,37 @@ const ReconciliationEngine = (() => {
             const b = b2bInvs[bi];
             const key = Fmt.normalizeInvoiceNo(b.invoiceNo);
             const candidates = prByNorm.get(key) || [];
-            let pairedIdx = null;
+
+            // Aggregate ALL unused Books entries with this invoice number into one
+            // combined record. This handles the common case where the same supplier
+            // invoice is split across multiple PR lines (cost centres, instalments, etc.).
+            let aggPr = null;
             for (const idx of candidates) {
                 if (usedPR.has(idx)) continue;
-                pairedIdx = idx;
-                break;
+                usedPR.add(idx);
+                const pr = prInvs[idx];
+                if (aggPr === null) {
+                    aggPr = {
+                        ...pr,
+                        cgst: 0, sgst: 0, igst: 0, cess: 0, taxableValue: 0,
+                    };
+                }
+                aggPr.cgst         = round2((aggPr.cgst         || 0) + (pr.cgst         || 0));
+                aggPr.sgst         = round2((aggPr.sgst         || 0) + (pr.sgst         || 0));
+                aggPr.igst         = round2((aggPr.igst         || 0) + (pr.igst         || 0));
+                aggPr.cess         = round2((aggPr.cess         || 0) + (pr.cess         || 0));
+                aggPr.taxableValue = round2((aggPr.taxableValue || 0) + (pr.taxableValue || 0));
             }
-            if (pairedIdx !== null) {
-                usedPR.add(pairedIdx);
+
+            if (aggPr !== null) {
                 usedB2B.add(bi);
-                const pr = prInvs[pairedIdx];
-                result.push(buildInvoiceRow(b, pr, isValueMatch(b, pr) ? 'matched' : 'mismatch'));
+                const prHasNoTax = (aggPr.cgst || 0) === 0 && (aggPr.sgst || 0) === 0 && (aggPr.igst || 0) === 0;
+                const b2bHasTax  = (b.cgst     || 0) !== 0 || (b.sgst    || 0) !== 0 || (b.igst    || 0) !== 0;
+                if (prHasNoTax && b2bHasTax) {
+                    result.push(buildInvoiceRow(b, null, 'not_in_books'));
+                } else {
+                    result.push(buildInvoiceRow(b, aggPr, isValueMatch(b, aggPr) ? 'matched' : 'mismatch'));
+                }
             }
         }
 
@@ -287,10 +289,29 @@ const ReconciliationEngine = (() => {
             }
         }
 
-        // Remaining Books not paired in either pass → not in 2B
+        // Remaining Books not paired in either pass → aggregate by invoice number → not in 2B
+        // Multiple PR lines for the same invoice number (splits, monthly accruals, etc.)
+        // are combined into one row so they don't appear as duplicates.
+        const ni2bMap = new Map(); // normInvNo|date(if blank) → aggPr
         for (let i = 0; i < prInvs.length; i++) {
             if (usedPR.has(i)) continue;
-            result.push(buildInvoiceRow(null, prInvs[i], 'not_in_2b'));
+            const pr  = prInvs[i];
+            const inv = Fmt.normalizeInvoiceNo(pr.invoiceNo);
+            // Entries with no invoice number are keyed by date to keep genuinely
+            // different transactions separate while still preventing pure duplicates.
+            const mapKey = inv !== '' ? inv : ('__blank__' + (pr.invoiceDate || '') + '__' + i);
+            if (!ni2bMap.has(mapKey)) {
+                ni2bMap.set(mapKey, { ...pr, cgst: 0, sgst: 0, igst: 0, cess: 0, taxableValue: 0 });
+            }
+            const agg = ni2bMap.get(mapKey);
+            agg.cgst         = round2((agg.cgst         || 0) + (pr.cgst         || 0));
+            agg.sgst         = round2((agg.sgst         || 0) + (pr.sgst         || 0));
+            agg.igst         = round2((agg.igst         || 0) + (pr.igst         || 0));
+            agg.cess         = round2((agg.cess         || 0) + (pr.cess         || 0));
+            agg.taxableValue = round2((agg.taxableValue || 0) + (pr.taxableValue || 0));
+        }
+        for (const aggPr of ni2bMap.values()) {
+            result.push(buildInvoiceRow(null, aggPr, 'not_in_2b'));
         }
 
         return result;
@@ -333,27 +354,42 @@ const ReconciliationEngine = (() => {
             books_cgst, books_sgst, books_igst,
             books_cess:    pr ? round2(pr.cess || 0) : null,
             prId:          pr ? pr.id : null,
-            // Differences (null when one side missing)
-            diff_cgst:  (b2b_cgst !== null && books_cgst !== null) ? round2(b2b_cgst - books_cgst) : null,
-            diff_sgst:  (b2b_sgst !== null && books_sgst !== null) ? round2(b2b_sgst - books_sgst) : null,
-            diff_igst:  (b2b_igst !== null && books_igst !== null) ? round2(b2b_igst - books_igst) : null,
+            // Differences — for one-sided invoices: not_in_books = +2B value, not_in_2b = −Books value
+            diff_cgst:  b2b_cgst !== null && books_cgst !== null ? round2(b2b_cgst - books_cgst)
+                        : b2b_cgst !== null ? b2b_cgst
+                        : books_cgst !== null ? -books_cgst
+                        : null,
+            diff_sgst:  b2b_sgst !== null && books_sgst !== null ? round2(b2b_sgst - books_sgst)
+                        : b2b_sgst !== null ? b2b_sgst
+                        : books_sgst !== null ? -books_sgst
+                        : null,
+            diff_igst:  b2b_igst !== null && books_igst !== null ? round2(b2b_igst - books_igst)
+                        : b2b_igst !== null ? b2b_igst
+                        : books_igst !== null ? -books_igst
+                        : null,
             status,
         };
     }
 
     /**
      * Amount check — Step 3 of matching hierarchy.
-     * Rule: if any 2 of the 3 tax amounts (CGST, SGST, IGST) match within
-     * tolerance, the invoice pair is considered Matched.
-     * This handles intrastate (CGST+SGST match, IGST=0) and interstate
-     * (IGST matches, CGST+SGST=0) invoices correctly.
+     * Every tax component that is non-zero on either side must match within tolerance.
+     * Zero-to-zero components are trivially equal and do not contribute to the decision.
+     *
+     * Examples:
+     *   Interstate (IGST-only): CGST=0/0, SGST=0/0 are ignored; IGST must match.
+     *   Intrastate:             IGST=0/0 is ignored; CGST and SGST must both match.
+     *   Mixed (edge case):      All three non-zero components must each match.
      */
     function isValueMatch(a, b) {
-        const cgstOk = Math.abs((a.cgst || 0) - (b.cgst || 0)) <= TOLERANCE;
-        const sgstOk = Math.abs((a.sgst || 0) - (b.sgst || 0)) <= TOLERANCE;
-        const igstOk = Math.abs((a.igst || 0) - (b.igst || 0)) <= TOLERANCE;
-        const matchCount = (cgstOk ? 1 : 0) + (sgstOk ? 1 : 0) + (igstOk ? 1 : 0);
-        return matchCount >= 2;
+        const aCgst = a.cgst || 0, bCgst = b.cgst || 0;
+        const aSgst = a.sgst || 0, bSgst = b.sgst || 0;
+        const aIgst = a.igst || 0, bIgst = b.igst || 0;
+
+        if ((aCgst !== 0 || bCgst !== 0) && Math.abs(aCgst - bCgst) > TOLERANCE) return false;
+        if ((aSgst !== 0 || bSgst !== 0) && Math.abs(aSgst - bSgst) > TOLERANCE) return false;
+        if ((aIgst !== 0 || bIgst !== 0) && Math.abs(aIgst - bIgst) > TOLERANCE) return false;
+        return true;
     }
 
     function getStatusFlags(invoices) {
@@ -373,7 +409,16 @@ const ReconciliationEngine = (() => {
             Math.abs(diff_sgst) <= TOLERANCE &&
             Math.abs(diff_igst) <= TOLERANCE;
 
-        if (flags.hasMismatch && !gstinDiffWithinTolerance) list.push('mismatch');
+        // If net GSTIN difference is within tolerance, treat the GSTIN as Matched.
+        // Invoice-level variances (Not in Books / Not in 2B / Mismatch that net out)
+        // are surfaced via the invoiceLevelVariance flag and remain visible in the
+        // expanded invoice table — the GSTIN-level status is still 'matched'.
+        if (gstinDiffWithinTolerance) {
+            list.push('matched');
+            return list;
+        }
+
+        if (flags.hasMismatch)      list.push('mismatch');
         if (flags.hasNotInBooks)    list.push('not_in_books');
         if (flags.hasNotIn2B)       list.push('not_in_2b');
         if (flags.hasGstinMismatch) list.push('gstin_mismatch');

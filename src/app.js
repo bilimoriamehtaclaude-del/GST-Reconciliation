@@ -324,7 +324,8 @@ const App = (() => {
                 const importResults = (impg2B.length > 0 || importPrAll.length > 0)
                     ? ImportReconciliationEngine.reconcile(impg2B, importPrAll)
                     : null;
-                const fileName = await ExcelUtil.exportReconciliation(results, company, rangeLabel, importResults);
+                const py2bRecords = (py2bState.applied && py2bState.records.length > 0) ? py2bState.records : null;
+                const fileName = await ExcelUtil.exportReconciliation(results, company, rangeLabel, importResults, b2b, pr, py2bRecords);
                 if (fileName) toast(`Exported: ${fileName}`, 'success');
 
             } else if (type === 'pending-credit') {

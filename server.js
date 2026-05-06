@@ -16,8 +16,8 @@ var ROOT     = __dirname;
 var CFG_FILE = path.join(ROOT, 'config.json');
 
 var app = express();
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.json({ limit: '200mb' }));
+app.use(express.urlencoded({ extended: true, limit: '200mb' }));
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -612,6 +612,16 @@ app.get('/api/health', function(req, res) {
 });
 
 // ─── Static files & SPA fallback ─────────────────────────────────────────────
+
+// Prevent caching of HTML and JS files so version bumps always take effect
+app.use(function(req, res, next) {
+    if (req.path === '/' || req.path.endsWith('.html') || req.path.endsWith('.js')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+    }
+    next();
+});
 
 app.use(express.static(ROOT));
 

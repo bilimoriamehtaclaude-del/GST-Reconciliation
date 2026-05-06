@@ -60,11 +60,15 @@ const GSTParser = (() => {
         }
 
         // Credit/Debit notes (CDNR)
+        // Credit notes reduce ITC → amounts are negated. Debit notes increase ITC → positive.
         const cdnr = docData?.cdnr || data?.cdnr || [];
         for (const supplier of cdnr) {
             const sGstin = supplier.ctin || supplier.gstin || '';
             const sName = supplier.trdnm || supplier.supplierName || '';
             for (const nt of (supplier.nt || supplier.notes || [])) {
+                const ntType = (nt.ntty || nt.noteType || 'C').toString().toUpperCase();
+                const isCredit = ntType.charAt(0) !== 'D'; // C or empty → credit note
+                const sign = isCredit ? -1 : 1;
                 const items = nt.items || nt.itms || [];
                 let txval = 0, igst = 0, cgst = 0, sgst = 0, cess = 0;
                 for (const item of items) {
@@ -80,12 +84,12 @@ const GSTParser = (() => {
                     supplierName: sName,
                     invoiceNo: nt.nt_num || nt.noteNo || '',
                     invoiceDate: nt.nt_dt || nt.noteDate || '',
-                    invoiceType: (nt.ntty || nt.noteType || 'C') === 'C' ? 'Credit Note' : 'Debit Note',
-                    taxableValue: txval || parseFloat(nt.txval || 0),
-                    igst:  igst  || parseFloat(nt.iamt || 0),
-                    cgst:  cgst  || parseFloat(nt.camt || 0),
-                    sgst:  sgst  || parseFloat(nt.samt || 0),
-                    cess:  cess  || parseFloat(nt.csamt || 0),
+                    invoiceType: isCredit ? 'Credit Note' : 'Debit Note',
+                    taxableValue: sign * (txval || parseFloat(nt.txval || 0)),
+                    igst:  sign * (igst  || parseFloat(nt.iamt || 0)),
+                    cgst:  sign * (cgst  || parseFloat(nt.camt || 0)),
+                    sgst:  sign * (sgst  || parseFloat(nt.samt || 0)),
+                    cess:  sign * (cess  || parseFloat(nt.csamt || 0)),
                     invoiceValue: parseFloat(nt.val || nt.noteValue || 0),
                     itcAvailable: nt.itc_avl || nt.itcAvailable || 'Yes',
                     sourceFile: file.name,
@@ -197,6 +201,7 @@ const GSTParser = (() => {
             cess:           [/^cess$/i, /csamt/i],
             invoiceValue:   [/invoice.*val/i, /inv.*val/i, /total.*val/i, /^amount$/i, /val$/i],
             itcAvailable:   [/itc.*avail/i, /^itc$/i, /eligible/i],
+
         };
         for (const [field, regexList] of Object.entries(patterns)) {
             for (const re of regexList) {

@@ -27,7 +27,6 @@ const ReconcilePage = (() => {
     let wizardPeriodTo   = '';
     let wizardMode       = 'single';   // 'single' | 'range' | 'annual'
     let wizardStep       = 1;
-
     // Import state
     let wizardImport2BData    = [];  // IMPG/IMPGSEZ rows from 2B file
     let wizardImportBooksData = [];  // Import PR rows after mapping
@@ -607,19 +606,25 @@ const ReconcilePage = (() => {
             return { headers: headers, rows: rows, sheetName: sheetName };
         }
 
-        var b2b    = extractSheet([/^b2b$/i]);
-        var b2ba   = extractSheet([/^b2ba$/i]);
-        var cdnr   = extractSheet([/^cdnr$/i]);
-        var cdnra  = extractSheet([/^cdnra$/i]);
-        var impg   = extractSheet([/^impg$/i]);
-        var impgsez= extractSheet([/^impgsez$/i]);
+        // Log actual sheet names for debugging when running in dev
+        if (window.__debug2B) console.log('[2B sheets]', wb.SheetNames);
+
+        // Patterns: exact match first, then partial — portal sheets may have spaces,
+        // prefixes like "sec_4A_B2B", or suffixes like "(4A)"
+        // IMPGSEZ must be matched before IMPG so the IMPG pattern doesn't capture it first
+        var impgsez= extractSheet([/^impgsez$/i, /\bimpgsez\b/i, /sez.*import/i, /impgsez/i]);
+        var b2b    = extractSheet([/^b2b$/i,    /\bb2b\b/i,    /sec.*b2b/i]);
+        var b2ba   = extractSheet([/^b2ba$/i,   /\bb2ba\b/i,   /sec.*b2ba/i]);
+        var cdnr   = extractSheet([/^cdnr$/i,   /\bcdnr\b/i,   /sec.*cdnr/i,  /credit.*debit/i, /cdnr/i]);
+        var cdnra  = extractSheet([/^cdnra$/i,  /\bcdnra\b/i,  /sec.*cdnra/i, /cdnra/i]);
+        var impg   = extractSheet([/^impg$/i,   /\bimpg\b/i,   /import.*goods/i, /impg/i]);
 
         // Fallback for CSV or single-sheet workbooks with no recognisable sheet name
         if (!b2b && !b2ba && !cdnr && !cdnra && !impg && !impgsez && wb.SheetNames.length === 1) {
             b2b = extractSheet([/.*/]);
         }
 
-        return { b2b: b2b, b2ba: b2ba, cdnr: cdnr, cdnra: cdnra, impg: impg, impgsez: impgsez };
+        return { b2b: b2b, b2ba: b2ba, cdnr: cdnr, cdnra: cdnra, impg: impg, impgsez: impgsez, _sheetNames: wb.SheetNames };
     }
 
     async function setupWizardUpload2B(companyId) {
@@ -670,11 +675,23 @@ const ReconcilePage = (() => {
                 const parsed = await GSTParser.parse2B(file);
                 const records = parsed.records || [];
                 if (records.length === 0) throw new Error('No valid records found');
-                wizardImport2BData = [];
-                await save2BRecords(companyId, records, []);
-                if (statusEl) statusEl.innerHTML = `<span style="color:#22c55e">✓ ${records.length} B2B records imported</span>`;
+                // Separate IMPG/IMPGSEZ from domestic records
+                const impgRecs = records.filter(r => r.invoiceType === 'IMPG' || r.invoiceType === 'IMPGSEZ');
+                const domRecs  = records.filter(r => r.invoiceType !== 'IMPG' && r.invoiceType !== 'IMPGSEZ');
+                wizardImport2BData = impgRecs;
+                await save2BRecords(companyId, domRecs, impgRecs);
+                // Count by type for display
+                const b2bCnt  = domRecs.filter(r => r.invoiceType === 'B2B').length;
+                const cdnrCnt = domRecs.filter(r => r.invoiceType === 'Credit Note' || r.invoiceType === 'Debit Note').length;
+                const impgCnt = impgRecs.length;
+                const parts = [];
+                if (b2bCnt)  parts.push(b2bCnt + ' B2B');
+                if (cdnrCnt) parts.push(cdnrCnt + ' CDNR');
+                if (impgCnt) parts.push(impgCnt + ' IMPG');
+                const summary = parts.join(', ') || records.length + ' records';
+                if (statusEl) statusEl.innerHTML = `<span style="color:#22c55e">✓ Imported: ${summary}</span>`;
                 if (nextBtn) nextBtn.disabled = false;
-                App.toast(`GSTR 2B: ${records.length} records imported`, 'success');
+                App.toast(`GSTR 2B imported: ${summary}`, 'success');
                 return;
             }
 
@@ -683,7 +700,8 @@ const ReconcilePage = (() => {
             wizard2BParsed = parsed;
 
             var anyFound = parsed.b2b || parsed.b2ba || parsed.cdnr || parsed.cdnra || parsed.impg || parsed.impgsez;
-            if (!anyFound) throw new Error('No recognisable GSTR-2B sheets (B2B, B2BA, CDNR, IMPG) found in this file');
+            if (!anyFound) throw new Error('No recognisable GSTR-2B sheets found. Sheet names in file: ' + (parsed._sheetNames || []).join(', '));
+            wizard2BParsed._sheetNames = parsed._sheetNames;
 
             show2BSheetSelector(file.name);
             document.getElementById('wiz-dz-2b').classList.add('hidden');
@@ -751,6 +769,10 @@ const ReconcilePage = (() => {
             wizard2BSelectedSheets[def.id] = !!(wizard2BParsed[def.id]);
         });
 
+        var allSheetNames = wizard2BParsed._sheetNames || [];
+        var sheetOpts = '<option value="">— skip —</option>' +
+            allSheetNames.map(function(n) { return '<option value="' + Fmt.escHtml(n) + '">' + Fmt.escHtml(n) + '</option>'; }).join('');
+
         var rows = SHEET_DEFS.map(function(def) {
             var parsed = wizard2BParsed[def.id];
             var count  = parsed ? parsed.rows.length : 0;
@@ -758,7 +780,13 @@ const ReconcilePage = (() => {
             var checked = wizard2BSelectedSheets[def.id] ? 'checked' : '';
             var disabled = empty ? 'disabled' : '';
             var opacity  = empty ? 'opacity:0.4;' : '';
-            return '<label class="sheet-check-row" style="' + opacity + '">' +
+            // For "not found" sheets, show a dropdown so user can manually assign a sheet
+            var manualPicker = empty && allSheetNames.length > 0
+                ? ' <select class="form-select form-select-sm" style="display:inline-block;width:auto;font-size:0.75rem;margin-left:6px" ' +
+                  'onchange="ReconcilePage.manualAssign2BSheet(\'' + def.id + '\', this.value)">' +
+                  sheetOpts + '</select>'
+                : '';
+            return '<label class="sheet-check-row" style="' + opacity + 'align-items:center">' +
                 '<input type="checkbox" id="2b-sel-' + def.id + '" ' + checked + ' ' + disabled +
                 ' onchange="ReconcilePage.toggle2BSheet(\'' + def.id + '\', this.checked)">' +
                 '<span class="sheet-check-info">' +
@@ -767,7 +795,7 @@ const ReconcilePage = (() => {
                 '</span>' +
                 '<span class="badge ' + def.pipelineClass + '" style="font-size:0.7rem;padding:2px 7px">' + def.pipeline + '</span>' +
                 '<span class="tab-count' + (empty ? ' tab-count-muted' : '') + '">' +
-                    (empty ? 'not found' : count + ' rows') +
+                    (empty ? 'not found' + manualPicker : count + ' rows') +
                 '</span>' +
             '</label>';
         }).join('');
@@ -785,6 +813,56 @@ const ReconcilePage = (() => {
 
     function toggle2BSheet(id, checked) {
         wizard2BSelectedSheets[id] = checked;
+    }
+
+    async function manualAssign2BSheet(defId, sheetName) {
+        if (!sheetName) {
+            wizard2BParsed[defId] = null;
+            wizard2BSelectedSheets[defId] = false;
+            return;
+        }
+        // Re-read the workbook and extract the user-selected sheet for this def
+        // wizard2BParsed._rawWb holds the workbook if we stored it, otherwise re-read
+        try {
+            var fi = document.getElementById('wiz-fi-2b');
+            if (!fi || !fi.files[0]) { App.toast('File no longer available — please re-upload', 'warning'); return; }
+            var data = await fi.files[0].arrayBuffer();
+            var wb = XLSX.read(data, { type: 'array', cellDates: true });
+            var ws = wb.Sheets[sheetName];
+            if (!ws) { App.toast('Sheet not found: ' + sheetName, 'error'); return; }
+            var rawRows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+            // Find header row
+            var headerRowIdx = 0;
+            var keywords = ['gstin', 'invoice', 'note', 'boe', 'bill', 'entry', 'number', 'date', 'tax'];
+            for (var i = 0; i < Math.min(rawRows.length, 15); i++) {
+                if (keywords.some(function(kw) { return rawRows[i].join('|').toLowerCase().includes(kw); })) {
+                    headerRowIdx = i; break;
+                }
+            }
+            var headers = rawRows[headerRowIdx].map(function(h) {
+                return String(h || '').trim().replace(/\s*\(.*?\)/g, '').trim();
+            }).filter(function(h) { return h; });
+            var rows = rawRows.slice(headerRowIdx + 1).map(function(row) {
+                var obj = {};
+                headers.forEach(function(h, idx) {
+                    var val = row[idx];
+                    if (val instanceof Date) val = val.toISOString().split('T')[0];
+                    obj[h] = (val !== undefined && val !== null) ? val : '';
+                });
+                return obj;
+            }).filter(function(r) { return Object.values(r).some(function(v) { return String(v).trim(); }); });
+            if (rows.length === 0) { App.toast('Sheet "' + sheetName + '" appears to be empty', 'warning'); return; }
+            wizard2BParsed[defId] = { headers: headers, rows: rows, sheetName: sheetName };
+            wizard2BSelectedSheets[defId] = true;
+            // Update the checkbox and count without full re-render
+            var cb = document.getElementById('2b-sel-' + defId);
+            if (cb) { cb.disabled = false; cb.checked = true; }
+            App.toast('Assigned "' + sheetName + '" → ' + defId.toUpperCase() + ' (' + rows.length + ' rows)', 'success');
+            // Re-render the selector to show the new count
+            show2BSheetSelector(fi.files[0].name);
+        } catch(e) {
+            App.toast('Error reading sheet: ' + e.message, 'error');
+        }
     }
 
     function reset2BToDropZone() {
@@ -828,8 +906,23 @@ const ReconcilePage = (() => {
 
             var notice = '';
             if (def.id === 'cdnr' || def.id === 'cdnra') {
-                notice = '<div style="background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:6px;padding:8px 12px;font-size:0.8rem;color:#d97706;margin-bottom:12px">' +
-                    '&#9432; Credit Notes will have tax amounts automatically negated. Debit Notes remain positive.' +
+                notice =
+                    '<div style="background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.3);border-radius:8px;padding:12px 14px;font-size:0.82rem;color:#d97706;margin-bottom:14px">' +
+                    '<div style="font-weight:600;margin-bottom:8px">&#9432; How should tax amounts be applied?</div>' +
+                    '<div style="display:flex;flex-direction:column;gap:6px">' +
+                        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer">' +
+                            '<input type="radio" name="cdnr-sign-' + def.id + '" id="cdnr-sign-auto-' + def.id + '" value="auto" checked style="margin-top:2px">' +
+                            '<span><strong>Auto-detect by Note Type column</strong> — Credit Notes are negated (reduce ITC), Debit Notes are positive (add ITC). Recommended.</span>' +
+                        '</label>' +
+                        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer">' +
+                            '<input type="radio" name="cdnr-sign-' + def.id + '" id="cdnr-sign-positive-' + def.id + '" value="positive" style="margin-top:2px">' +
+                            '<span><strong>Keep all amounts positive</strong> — use if your file already has negative values for credit notes.</span>' +
+                        '</label>' +
+                        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer">' +
+                            '<input type="radio" name="cdnr-sign-' + def.id + '" id="cdnr-sign-negative-' + def.id + '" value="negative" style="margin-top:2px">' +
+                            '<span><strong>Negate all amounts</strong> — treat every row as a credit note (reduces ITC).</span>' +
+                        '</label>' +
+                    '</div>' +
                     '</div>';
             } else if (def.id === 'impg' || def.id === 'impgsez') {
                 notice = '<div style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.25);border-radius:6px;padding:8px 12px;font-size:0.8rem;color:#3b82f6;margin-bottom:12px">' +
@@ -998,10 +1091,17 @@ const ReconcilePage = (() => {
                 var csid = ['cdnr','cdnra'][csi];
                 if (!wizard2BSelectedSheets[csid] || !wizard2BParsed[csid]) continue;
                 var cgstinCol = cv(csid, 'gstin');
+                // Read user's sign choice
+                var signMode = 'auto';
+                var signRadio = document.querySelector('input[name="cdnr-sign-' + csid + '"]:checked');
+                if (signRadio) signMode = signRadio.value;
                 var crecs = wizard2BParsed[csid].rows.map(function(row) {
                     var ntType = String(row[cv(csid,'type')] || '').trim().toUpperCase();
                     var isCredit = !ntType || ntType.charAt(0) !== 'D'; // default to Credit
-                    var sign = isCredit ? -1 : 1;
+                    var sign;
+                    if (signMode === 'positive')      sign = 1;
+                    else if (signMode === 'negative') sign = -1;
+                    else sign = isCredit ? -1 : 1;  // auto
                     return {
                         supplierGstin: cgstinCol ? String(row[cgstinCol] || '').toUpperCase().trim() : '',
                         supplierName:  String(row[cv(csid,'name')]    || ''),
@@ -1693,13 +1793,14 @@ const ReconcilePage = (() => {
         <div class="toolbar mb-2">
             <input class="form-input" id="recon-search" placeholder="Search by GSTIN or Supplier name…" style="max-width: 320px;"
                 oninput="ReconcilePage.onSearch(this.value)">
-            <select class="form-select" id="recon-filter" style="max-width: 200px;" onchange="ReconcilePage.onFilter(this.value)">
+            <select class="form-select" id="recon-filter" style="max-width: 220px;" onchange="ReconcilePage.onFilter(this.value)">
                 <option value="">All Statuses</option>
                 <option value="mismatch">Mismatch in Amounts</option>
                 <option value="not_in_books">Not in Books</option>
                 <option value="not_in_2b">Not in 2B</option>
                 <option value="gstin_mismatch">GSTIN Mismatch</option>
                 <option value="matched">Matched</option>
+                <option value="inv_variance">Matched (w/ Invoice Variance)</option>
             </select>
             <span class="toolbar-count" id="gstin-count"></span>
         </div>
@@ -1723,6 +1824,7 @@ const ReconcilePage = (() => {
                             <th class="num">Diff SGST</th>
                             <th class="num">Diff IGST</th>
                             <th>Status</th>
+                            <th title="Invoice-level differences exist but net out at GSTIN level">Inv. Variance</th>
                         </tr>
                     </thead>
                     <tbody id="recon-tbody"></tbody>
@@ -1784,7 +1886,11 @@ const ReconcilePage = (() => {
         const query = searchQuery.toLowerCase();
         const filtered = currentResults.gstinSummary.filter(g => {
             if (query && !g.gstin.toLowerCase().includes(query) && !g.name.toLowerCase().includes(query)) return false;
-            if (filterStatus && !g.statusList.includes(filterStatus)) return false;
+            if (filterStatus === 'inv_variance') {
+                if (!g.invoiceLevelVariance) return false;
+            } else if (filterStatus && !g.statusList.includes(filterStatus)) {
+                return false;
+            }
             return true;
         });
 
@@ -1792,7 +1898,7 @@ const ReconcilePage = (() => {
         if (countEl) countEl.textContent = `${filtered.length} of ${currentResults.gstinSummary.length} suppliers`;
 
         if (filtered.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; padding: 32px; color: var(--text-muted);">No records match the current filter.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="14" style="text-align:center; padding: 32px; color: var(--text-muted);">No records match the current filter.</td></tr>`;
             return;
         }
 
@@ -1835,9 +1941,10 @@ const ReconcilePage = (() => {
             ${Fmt.diffCell(g.diff_sgst)}
             ${Fmt.diffCell(g.diff_igst)}
             <td>${statusBadges}</td>
+            <td style="text-align:center">${g.invoiceLevelVariance ? '<span class="badge badge-warning" title="Invoice-level differences exist but net out at GSTIN level">⚠ Yes</span>' : ''}</td>
         </tr>
         <tr class="expand-row ${isExpanded ? '' : 'hidden'}" id="expand-${sid}">
-            <td colspan="13" class="expand-cell">
+            <td colspan="14" class="expand-cell">
                 ${buildInvoiceTable(g)}
             </td>
         </tr>`;
@@ -2911,7 +3018,7 @@ const ReconcilePage = (() => {
         startNew, setWizardMode, openPrepared,
         wizardNext1, wizardNext2, wizardNext3, wizardNext4, wizardBack,
         apply2BMapping, switch2BTab,
-        toggle2BSheet, confirm2BSheetSelection, reset2BToDropZone, reset2BToSheetSelect,
+        toggle2BSheet, manualAssign2BSheet, confirm2BSheetSelection, reset2BToDropZone, reset2BToSheetSelect,
         applyPRMapping, applyImportMapping,
         // Import tab
         switchTab, onImportSearch, onImportFilter, saveImportTag,
